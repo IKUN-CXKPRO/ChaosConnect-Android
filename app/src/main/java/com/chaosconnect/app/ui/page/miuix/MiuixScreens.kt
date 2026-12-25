@@ -99,17 +99,32 @@ fun MiuixHome(deviceName:String, status:ConnectionStatus, onConnect:()->Unit, on
 }
 
 @Composable
-fun MiuixFiles(state:FileBrowserState,protocol:SessionState,onConnect:()->Unit,onRefresh:()->Unit,onParent:()->Unit,onMore:()->Unit,onEntry:(RemoteEntry)->Unit,onSettings:(()->Unit)?=null,back:(()->Unit)?=null) {
+fun MiuixFiles(
+    state:FileBrowserState,
+    protocol:SessionState,
+    onConnect:()->Unit,
+    onRefresh:()->Unit,
+    onParent:()->Unit,
+    onMore:()->Unit,
+    onEntry:(RemoteEntry)->Unit,
+    onSettings:(()->Unit)?=null,
+    back:(()->Unit)?=null,
+    onUpload:()->Unit={},
+    onCancelUpload:()->Unit={},
+    onConfirmOverwrite:()->Unit={},
+    onDismissOverwrite:()->Unit={},
+) {
     val c=LocalShellColors.current
     val connected=protocol.phase==SessionPhase.CONNECTED
     val canRead=connected && (protocol.access?.allows(MobilePermission.READ)!=false)
+    val canWrite=connected && (protocol.access?.allows(MobilePermission.WRITE)!=false)
     Page("文件管理","FILES",back=back,onSettings=onSettings) {
         if(!canRead) {
             Panel {
                 Column(Modifier.fillMaxWidth().padding(28.dp),verticalArrangement=Arrangement.spacedBy(18.dp)) {
                     GlyphIcon(Glyph.FILES,Modifier.size(48.dp),c.accent)
                     Label(if(connected)"尚未获得文件读取权限" else "连接手环后管理文件",22,bold=true)
-                    Label(if(connected)"请在手环的 ChaosConnect 权限设置中允许读取文件。" else "浏览手环目录，查看文件与文件夹。",14,muted=true)
+                    Label(if(connected)"请在手环的 ChaosConnect 权限设置中允许读取文件。" else "浏览手环目录、查看信息并上传文件到手环。",14,muted=true)
                     Action(if(connected)"查看连接状态" else "前往连接",onConnect,Modifier.fillMaxWidth().testTag("files_connect"))
                 }
             }
@@ -117,21 +132,32 @@ fun MiuixFiles(state:FileBrowserState,protocol:SessionState,onConnect:()->Unit,o
             Panel {
                 Column(Modifier.padding(20.dp),verticalArrangement=Arrangement.spacedBy(12.dp)) {
                     Label(state.path,18,bold=true,modifier=Modifier.testTag("file_path"))
-                    Row(horizontalArrangement=Arrangement.spacedBy(12.dp)) {
-                        if(state.path!="/") Action("上一级",onParent,Modifier.testTag("files_parent"))
-                        Action(if(state.loading)"正在读取…" else "刷新",{if(!state.loading)onRefresh()},Modifier.testTag("files_refresh"))
+                    FlowRow(horizontalArrangement=Arrangement.spacedBy(10.dp),verticalArrangement=Arrangement.spacedBy(10.dp)) {
+                        if(state.path!="/") Action("上一级",{if(!state.busy)onParent()},Modifier.testTag("files_parent"))
+                        Action(if(state.loading)"正在读取…" else "刷新",{if(!state.busy)onRefresh()},Modifier.testTag("files_refresh"))
+                        if(canWrite) {
+                            Action(
+                                if(state.upload.active)"上传中…" else "上传文件",
+                                {if(!state.busy)onUpload()},
+                                Modifier.testTag("files_upload"),
+                            )
+                        }
                     }
                     Label(if(state.loading)"正在读取目录" else "${state.entries.size} / ${state.total} 个项目",12,muted=true)
+                    if(!canWrite) {
+                        Label("上传文件需在手环 ChaosConnect 权限设置中开启“写入文件”。",12,muted=true,modifier=Modifier.testTag("files_write_hint"))
+                    }
                 }
             }
+            FileUploadStatusCard(state.upload,onCancelUpload)
             state.message?.let {Label(it,14,muted=true,modifier=Modifier.testTag("files_error"))}
             if(state.loaded && state.entries.isEmpty()) Panel {Label("此文件夹为空",16,muted=true,modifier=Modifier.padding(24.dp))}
             state.entries.forEach {entry ->
                 Panel {
-                    Menu(entry.name,if(entry.directory)"文件夹" else "${entry.size} 字节",if(entry.directory)Glyph.FILES else Glyph.INFO,"file_${entry.name}") {if(!state.loading)onEntry(entry)}
+                    Menu(entry.name,if(entry.directory)"文件夹" else "${entry.size} 字节",if(entry.directory)Glyph.FILES else Glyph.INFO,"file_${entry.name}") {if(!state.busy)onEntry(entry)}
                 }
             }
-            if(state.hasMore)Action("加载更多",{if(!state.loading)onMore()},Modifier.fillMaxWidth().testTag("files_more"))
+            if(state.hasMore)Action("加载更多",{if(!state.busy)onMore()},Modifier.fillMaxWidth().testTag("files_more"))
             state.selectedStat?.let {stat -> Panel {
                 Column(Modifier.padding(24.dp),verticalArrangement=Arrangement.spacedBy(8.dp)) {
                     Label(state.selectedName.orEmpty(),20,bold=true)
@@ -141,6 +167,7 @@ fun MiuixFiles(state:FileBrowserState,protocol:SessionState,onConnect:()->Unit,o
             }}
         }
     }
+    FileOverwriteDialog(state.upload,onConfirmOverwrite,onDismissOverwrite)
 }
 
 @Composable
@@ -179,11 +206,16 @@ fun MiuixThemeScreen(settings: AppSettings, update: ((AppSettings) -> AppSetting
         Options("外观") {
             DarkMode.entries.forEach {mode -> Choice(mode.label,"",settings.darkMode==mode,"dark_${mode.name}") {update {it.copy(darkMode=mode)}} }
             Toggle("纯黑背景","仅在深色模式下生效",settings.pureBlack,"pure_black") {v->update {it.copy(pureBlack=v)}}
-            Toggle("模糊效果","为悬浮导航启用背景效果",settings.blur,"blur") {v->update {it.copy(blur=v)}}
+            if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.TIRAMISU) {
+                Toggle("模糊效果","为悬浮导航启用背景效果",settings.blur,"blur") {v->update {it.copy(blur=v)}}
+            }
         }
         Options("色彩") {
-            Toggle("动态取色","使用系统壁纸的配色",settings.dynamicColor,"dynamic") {v->update {it.copy(dynamicColor=v)}}
-            if(!settings.dynamicColor) Row(Modifier.fillMaxWidth().padding(20.dp),horizontalArrangement=Arrangement.SpaceEvenly) {
+            val dynamicSupported = android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.S
+            if (dynamicSupported) {
+                Toggle("动态取色","使用系统壁纸的配色",settings.dynamicColor,"dynamic") {v->update {it.copy(dynamicColor=v)}}
+            }
+            if(!dynamicSupported || !settings.dynamicColor) Row(Modifier.fillMaxWidth().padding(20.dp),horizontalArrangement=Arrangement.SpaceEvenly) {
                 listOf(0xFF2B82E9,0xFF6750A4,0xFF137C66,0xFFB64768,0xFF976325).forEachIndexed {i,seed ->
                     Box(Modifier.size(44.dp).testTag("seed_$i").selectable(settings.seedColor==seed,role=Role.RadioButton){update {it.copy(seedColor=seed)}}
                         .semantics {contentDescription=listOf("蓝色","紫色","绿色","粉色","棕色")[i]}.padding(4.dp)

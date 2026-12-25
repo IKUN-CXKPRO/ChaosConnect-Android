@@ -135,7 +135,7 @@ fun <T> FloatingBottomBar(
     items: List<T>,
     selectedIndex: () -> Int,
     onSelected: (index: Int) -> Unit,
-    backdrop: Backdrop,
+    backdrop: Backdrop?,
     modifier: Modifier = Modifier,
     instantSwitch: Boolean = true,
     mode: FloatingBottomBarMode = FloatingBottomBarMode.LiquidGlass,
@@ -145,15 +145,20 @@ fun <T> FloatingBottomBar(
 ) {
     val isInDark = LocalShellColors.current.background.luminance() < .5f
     val pillShape = remember { CircleShape }
-    val isLiquidGlassMode = mode == FloatingBottomBarMode.LiquidGlass
-    val isBlurMode = mode == FloatingBottomBarMode.Blur
+    val effectiveMode = if (backdrop == null || Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) {
+        FloatingBottomBarMode.None
+    } else {
+        mode
+    }
+    val isLiquidGlassMode = effectiveMode == FloatingBottomBarMode.LiquidGlass
+    val isBlurMode = effectiveMode == FloatingBottomBarMode.Blur
     val containerColor = colors.containerColor.copy(alpha = when {
         isLiquidGlassMode -> if (isInDark) 0.18f else 0.22f
         isBlurMode -> if (isInDark) 0.35f else 0.45f
         else -> colors.containerColor.alpha
     })
 
-    val tabsBackdrop = rememberLayerBackdrop()
+    val tabsBackdrop = if (isLiquidGlassMode) rememberLayerBackdrop() else null
     val density = LocalDensity.current
     val isLtr = LocalLayoutDirection.current == LayoutDirection.Ltr
     val animationScope = rememberCoroutineScope()
@@ -330,7 +335,12 @@ fun <T> FloatingBottomBar(
         }
 
 
-    val combinedBackdrop = rememberCombinedBackdrop(backdrop, tabsBackdrop)
+    val combinedBackdrop =
+        if (isLiquidGlassMode && backdrop != null && tabsBackdrop != null) {
+            rememberCombinedBackdrop(backdrop, tabsBackdrop)
+        } else {
+            null
+        }
 
     Box(
         modifier = modifier.width(IntrinsicSize.Min),
@@ -356,7 +366,7 @@ fun <T> FloatingBottomBar(
                         ),
                     )
                     .then(
-                        if (isLiquidGlassMode) {
+                        if (isLiquidGlassMode && backdrop != null) {
                             Modifier.drawBackdrop(
                                 backdrop = backdrop,
                                 shape = { pillShape },
@@ -377,7 +387,7 @@ fun <T> FloatingBottomBar(
                                 },
                                 onDrawSurface = { drawRect(containerColor) },
                             )
-                        } else if (isBlurMode) {
+                        } else if (isBlurMode && backdrop != null) {
                             Modifier.drawBackdrop(
                                 backdrop = backdrop,
                                 shape = { pillShape },
@@ -407,7 +417,7 @@ fun <T> FloatingBottomBar(
             )
         }
 
-        if (isLiquidGlassMode) {
+        if (isLiquidGlassMode && backdrop != null && tabsBackdrop != null) {
             CompositionLocalProvider(
                 LocalFloatingBottomBarTabScale provides {
                     lerp(1f, 1.2f, dampedDragAnimation.pressProgress)
@@ -445,7 +455,7 @@ fun <T> FloatingBottomBar(
 
         if (tabWidthPx > 0f) {
             val tabWidthDp = with(density) { tabWidthPx.toDp() }
-            if (isLiquidGlassMode) {
+            if (isLiquidGlassMode && combinedBackdrop != null) {
                 Box(
                     Modifier
                         .padding(horizontal = 4.dp)

@@ -1,5 +1,6 @@
 package com.chaosconnect.app.ui
 
+import android.os.Build
 import androidx.activity.compose.BackHandler
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
@@ -47,7 +48,7 @@ sealed interface Route : NavKey {
 @Composable
 fun ShellApp(settings: AppSettings, devices: List<SavedDevice>, update: ((AppSettings) -> AppSettings) -> Unit, navigation: ShellNavigation,
     protocol:SessionState,protocolCheck:Boolean?,onCheck:()->Unit,onDisconnect:()->Unit,bluetooth:BluetoothState=BluetoothState(),onScan:()->Unit={},onConnect:(String)->Unit={},onDeveloper:()->Unit={},
-    browser:FileBrowserState=FileBrowserState(),onRefreshFiles:()->Unit={},onParent:()->Unit={},onMore:()->Unit={},onEntry:(RemoteEntry)->Unit={},
+    browser:FileBrowserState=FileBrowserState(),onRefreshFiles:()->Unit={},onParent:()->Unit={},onMore:()->Unit={},onEntry:(RemoteEntry)->Unit={},onUploadFile:()->Unit={},onCancelUpload:()->Unit={},onConfirmUploadOverwrite:()->Unit={},onDismissUploadOverwrite:()->Unit={},
     terminal:TerminalState=TerminalState(),onTerminalStart:()->Unit={},onTerminalStop:()->Unit={},onTerminalSend:(String)->Unit={},onTerminalInterrupt:()->Unit={},onTerminalClear:()->Unit={},onTerminalVisible:(Boolean)->Unit={},
     speedTest:SpeedTestState=SpeedTestState(),onSpeedStart:()->Unit={},onSpeedStop:()->Unit={},packageInstall:PackageInstallState=PackageInstallState(),onPackageChoose:()->Unit={},onPackageAsk:()->Unit={},onPackageConfirm:()->Unit={},onPackageCancel:()->Unit={},onPackageStop:()->Unit={},bandSettings:BandSettingsState=BandSettingsState(),onBandRefresh:()->Unit={},onBandWrite:(com.chaosconnect.app.protocol.BandSetting,String)->Unit={_,_->}) {
     val lifecycle=LocalLifecycleOwner.current.lifecycle
@@ -88,9 +89,10 @@ fun ShellApp(settings: AppSettings, devices: List<SavedDevice>, update: ((AppSet
     NavDisplay(stack,Modifier.fillMaxSize(),onBack=back,transition=NavTransitions.MiuixDefault,
         effects=NavDisplayEffects(cornerClipRadius=rememberNavSystemCornerRadius(),backdropColor=c.background)) {
         entry<Route.Main> {
-            val backdrop=rememberLayerBackdrop()
+            val blurSupported=Build.VERSION.SDK_INT>=Build.VERSION_CODES.TIRAMISU
+            val backdrop=if(blurSupported)rememberLayerBackdrop() else null
             Box(Modifier.fillMaxSize().imePadding().background(c.background).then(if(stack.lastOrNull()==Route.Main)Modifier else Modifier.clearAndSetSemantics {})) {
-                HorizontalPager(pager,Modifier.fillMaxSize().layerBackdrop(backdrop),beyondViewportPageCount=1,key={it}) {index ->
+                HorizontalPager(pager,Modifier.fillMaxSize().then(if(backdrop!=null)Modifier.layerBackdrop(backdrop) else Modifier),beyondViewportPageCount=1,key={it}) {index ->
                     Box(Modifier.fillMaxSize().graphicsLayer {clip=true}.then(if(index==pager.currentPage)Modifier else Modifier.clearAndSetSemantics {})) {
                         if(settings.useMiuix) when(index) {
                             0 -> MiuixHome(deviceName,connectionStatus,openConnection,openSettings,openFiles,openTerminal)
@@ -116,8 +118,8 @@ fun ShellApp(settings: AppSettings, devices: List<SavedDevice>, update: ((AppSet
             }
         }
         entry<Route.Files> {
-            if(settings.useMiuix) MiuixFiles(browser,protocol,openConnection,onRefreshFiles,onParent,onMore,onEntry,openSettings,back)
-            else Md3Files(browser,protocol,openConnection,onRefreshFiles,onParent,onMore,onEntry,openSettings,back)
+            if(settings.useMiuix) MiuixFiles(browser,protocol,openConnection,onRefreshFiles,onParent,onMore,onEntry,openSettings,back,onUploadFile,onCancelUpload,onConfirmUploadOverwrite,onDismissUploadOverwrite)
+            else Md3Files(browser,protocol,openConnection,onRefreshFiles,onParent,onMore,onEntry,openSettings,back,onUploadFile,onCancelUpload,onConfirmUploadOverwrite,onDismissUploadOverwrite)
         }
         entry<Route.Terminal> {
             if(settings.useMiuix) MiuixTerminal(terminal,protocol,openConnection,onTerminalStart,onTerminalStop,onTerminalSend,onTerminalInterrupt,onTerminalClear,back)

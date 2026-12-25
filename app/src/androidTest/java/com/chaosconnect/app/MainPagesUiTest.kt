@@ -84,4 +84,35 @@ class MainPagesUiTest {
         }
         ui.runOnIdle {assertEquals(2,more)}
     }
+    @Test fun filePageShowsUploadActionProgressCancelAndOverwriteControls() {
+        var miuix by mutableStateOf(true)
+        var uploadClicks=0;var cancelClicks=0;var overwriteConfirms=0
+        var browser by mutableStateOf(FileBrowserState(loaded=true))
+        var writeAllowed by mutableStateOf(true)
+        ui.setContent {
+            AppTheme(AppSettings(useMiuix=miuix,darkMode=DarkMode.LIGHT,dynamicColor=false)) {
+                val mask=(MobilePermission.READ or if(writeAllowed) MobilePermission.WRITE else 0).toLong()
+                val protocol=SessionState(phase=SessionPhase.CONNECTED,access=AndroidAccess(true,0,2,mask,0,true))
+                if(miuix)MiuixFiles(browser,protocol,{},{},{},{},{},onUpload={uploadClicks++},onCancelUpload={cancelClicks++},onConfirmOverwrite={overwriteConfirms++})
+                else Md3Files(browser,protocol,{},{},{},{},{},onUpload={uploadClicks++},onCancelUpload={cancelClicks++},onConfirmOverwrite={overwriteConfirms++})
+            }
+        }
+        for(style in listOf(true,false)) {
+            ui.runOnIdle {miuix=style;writeAllowed=false;browser=FileBrowserState(loaded=true)}
+            ui.onNodeWithTag("files_upload").assertDoesNotExist()
+            ui.onNodeWithTag("files_write_hint").assertExists()
+
+            ui.runOnIdle {writeAllowed=true}
+            ui.onNodeWithTag("files_upload").performScrollTo().performClick()
+
+            ui.runOnIdle {browser=FileBrowserState(loaded=true,upload=FileUploadState(active=true,fileName="a.txt",remotePath="/data/a.txt",completed=512,total=1024,message="正在上传 a.txt"))}
+            ui.onNodeWithTag("files_upload_status").assertExists()
+            ui.onNodeWithTag("files_upload_cancel").performScrollTo().performClick()
+
+            ui.runOnIdle {browser=FileBrowserState(loaded=true,upload=FileUploadState(fileName="a.txt",remotePath="/data/a.txt",total=1024,confirmOverwrite=true))}
+            ui.onNodeWithTag("files_overwrite_dialog").assertExists()
+            ui.onNodeWithTag("files_overwrite_confirm").performClick()
+        }
+        ui.runOnIdle {assertEquals(2,uploadClicks);assertEquals(2,cancelClicks);assertEquals(2,overwriteConfirms)}
+    }
 }

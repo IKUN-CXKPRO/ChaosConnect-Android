@@ -2,6 +2,7 @@ package com.chaosconnect.app.ui
 
 import android.app.Application
 import android.net.Uri
+import android.provider.OpenableColumns
 import java.io.File
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.ensureActive
@@ -106,15 +107,172 @@ class ShellViewModel(application: Application) : AndroidViewModel(application) {
     private val browserMutable=MutableStateFlow(FileBrowserState())
     val browser:StateFlow<FileBrowserState> = browserMutable.asStateFlow()
     private var browserJob:Job?=null
-    private fun resetBrowser() {browserJob?.cancel();browserMutable.value=FileBrowserState()}
+    private var uploadJob:Job?=null
+    @Volatile private var uploadEpoch=0
+    private data class PendingUpload(val file:File,val name:String,val directory:String,val remotePath:String,val size:Long)
+    private var pendingUpload:PendingUpload?=null
+    private fun clearPendingUpload() {pendingUpload?.file?.delete();pendingUpload=null}
+    private fun resetBrowser() {
+        ++uploadEpoch;uploadJob?.cancel();uploadJob=null;clearPendingUpload()
+        browserJob?.cancel();browserMutable.value=FileBrowserState()
+    }
+    private fun resolveDisplayName(uri:Uri):String {
+        val queried=runCatching {
+            app.contentResolver.query(uri,arrayOf(OpenableColumns.DISPLAY_NAME),null,null,null)?.use {c ->
+                if(c.moveToFirst() && !c.isNull(0)) c.getString(0) else null
+            }
+        }.getOrNull()
+        return sanitizeUploadFileName(queried ?: uri.lastPathSegment)
+    }
+    fun uploadFile(uri:Uri) {
+        if(browser.value.upload.active)return
+        val active=session
+        val client=files
+        if(active==null || client==null || protocol.value.phase!=SessionPhase.CONNECTED) {
+            browserMutable.update{it.copy(upload=FileUploadState(message="请先连接并在手环确认"))}
+            return
+        }
+        if(protocol.value.access?.allows(MobilePermission.WRITE)==false) {
+            browserMutable.update{it.copy(upload=FileUploadState(message="未获写入权限，请在手环 ChaosConnect 权限设置中允许写入文件"))}
+            return
+        }
+        stopSpeedTest();browserJob?.cancel();clearPendingUpload()
+        val directory=browser.value.path
+        val epoch=++uploadEpoch
+        browserMutable.update{it.copy(loading=false,upload=FileUploadState(active=true,message="正在准备文件…"))}
+        uploadJob=viewModelScope.launch {
+            var cached:File?=null
+            try {
+                val prepared=withContext(Dispatchers.IO) {
+                    val name=resolveDisplayName(uri)
+                    val remotePath=(if(directory=="/")"" else directory)+"/"+name
+                    val maxPath=minOf(255,active.state.value.negotiation?.maximumPath ?: 255)
+                    checkWire(remotePath.toByteArray(Charsets.UTF_8).size<=maxPath,"目标路径过长（上限 $maxPath 字节）")
+                    val dir=File(app.cacheDir,"upload").apply{mkdirs()}
+                    val target=File.createTempFile("upload-",".tmp",dir);cached=target
+                    var total=0L
+                    app.contentResolver.openInputStream(uri)?.use {input ->
+                        target.outputStream().use {output ->
+                            val buffer=ByteArray(65536)
+                            while(true) {
+                                ensureActive()
+                                val n=input.read(buffer)
+                                if(n<0)break
+                                if(n==0)continue
+                                total+=n
+                                checkWire(total<=MAX_UPLOAD_BYTES,"文件超过 32 MiB 上传上限")
+                                output.write(buffer,0,n)
+                            }
+                        }
+                    } ?: throw ProtocolException("无法读取选择的文件")
+                    PendingUpload(target,name,directory,remotePath,total)
+                }
+                if(epoch!=uploadEpoch) {prepared.file.delete();return@launch}
+                pendingUpload=prepared;cached=null
+                performUpload(client,prepared,overwrite=false,epoch=epoch)
+            } catch(e:CancellationException) {
+                cached?.delete()
+                if(epoch==uploadEpoch) clearPendingUpload()
+                throw e
+            } catch(e:Exception) {
+                cached?.delete()
+                if(epoch==uploadEpoch) {
+                    clearPendingUpload()
+                    browserMutable.update{it.copy(upload=FileUploadState(message=e.message ?: "上传文件失败"))}
+                }
+            }
+        }
+    }
+    fun confirmOverwriteUpload() {
+        val pending=pendingUpload ?: return
+        if(browser.value.upload.active)return
+        val client=files
+        if(client==null || protocol.value.phase!=SessionPhase.CONNECTED) {
+            clearPendingUpload()
+            browserMutable.update{it.copy(upload=FileUploadState(message="连接已断开，请重新连接后再上传"))}
+            return
+        }
+        val epoch=++uploadEpoch
+        uploadJob=viewModelScope.launch {
+            try {
+                performUpload(client,pending,overwrite=true,epoch=epoch)
+            } catch(e:CancellationException) {
+                if(epoch==uploadEpoch) clearPendingUpload()
+                throw e
+            } catch(e:Exception) {
+                if(epoch==uploadEpoch) {
+                    clearPendingUpload()
+                    browserMutable.update{it.copy(upload=FileUploadState(fileName=pending.name,remotePath=pending.remotePath,message=e.message ?: "覆盖上传失败"))}
+                }
+            }
+        }
+    }
+    fun dismissUploadOverwrite() {
+        if(browser.value.upload.active)return
+        clearPendingUpload()
+        browserMutable.update{it.copy(upload=FileUploadState())}
+    }
+    fun cancelUpload() {
+        val wasActive=browser.value.upload.active
+        ++uploadEpoch;uploadJob?.cancel();uploadJob=null;clearPendingUpload()
+        browserMutable.update{it.copy(upload=FileUploadState(message=if(wasActive)"已取消上传" else null))}
+    }
+    private suspend fun performUpload(client:ChaosFiles,pending:PendingUpload,overwrite:Boolean,epoch:Int) {
+        browserMutable.update{
+            it.copy(upload=FileUploadState(
+                active=true,fileName=pending.name,remotePath=pending.remotePath,
+                completed=0L,total=pending.size,message="正在上传 ${pending.name}…"
+            ))
+        }
+        try {
+            pending.file.inputStream().use {input ->
+                client.upload(pending.remotePath,input,pending.size,overwrite=overwrite) {progress ->
+                    if(epoch==uploadEpoch) {
+                        browserMutable.update{
+                            it.copy(upload=it.upload.copy(
+                                active=true,completed=progress.completed,total=progress.total,
+                                message="正在上传 ${pending.name}（${formatFileSize(progress.completed)} / ${formatFileSize(progress.total)}）"
+                            ))
+                        }
+                    }
+                }
+            }
+            if(epoch==uploadEpoch) {
+                clearPendingUpload()
+                browserMutable.update{
+                    it.copy(upload=FileUploadState(
+                        active=false,fileName=pending.name,remotePath=pending.remotePath,
+                        completed=pending.size,total=pending.size,
+                        message="上传完成：${pending.name}（${formatFileSize(pending.size)}）"
+                    ))
+                }
+                if(browser.value.path==pending.directory) loadDirectory(pending.directory)
+            }
+        } catch(e:DeviceStatusException) {
+            if(!overwrite && e.code==4 && epoch==uploadEpoch) {
+                browserMutable.update{
+                    it.copy(upload=FileUploadState(
+                        active=false,fileName=pending.name,remotePath=pending.remotePath,
+                        total=pending.size,message="手环已存在同名文件：${pending.name}",
+                        confirmOverwrite=true
+                    ))
+                }
+            } else {
+                throw e
+            }
+        }
+    }
     fun loadDirectory(path:String=browser.value.path,append:Boolean=false) {
-        if(browser.value.loading)return
+        if(browser.value.loading || browser.value.upload.active)return
         if(protocol.value.phase!=SessionPhase.CONNECTED || protocol.value.access?.allows(MobilePermission.READ)==false)return
         val client=files ?: return
         val before=browser.value
-        val offset=if(append && path==before.path)before.entries.size else 0
+        val changedDir=path!=before.path
+        if(changedDir) clearPendingUpload()
+        val offset=if(append && !changedDir)before.entries.size else 0
         browserMutable.value=before.copy(path=path,entries=if(offset>0)before.entries else emptyList(),
-            total=if(offset>0)before.total else 0,loading=true,loaded=offset>0,message=null,selectedName=null,selectedStat=null)
+            total=if(offset>0)before.total else 0,loading=true,loaded=offset>0,message=null,selectedName=null,selectedStat=null,
+            upload=if(changedDir)FileUploadState() else before.upload)
         browserJob=viewModelScope.launch {
             try {
                 val page=client.list(path,offset)
@@ -124,8 +282,8 @@ class ShellViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
     fun openFile(entry:RemoteEntry) {
+        if(browser.value.busy)return
         if(entry.directory){loadDirectory(browser.value.child(entry.name));return}
-        if(browser.value.loading)return
         val client=files ?: return
         val path=browser.value.child(entry.name)
         browserMutable.update{it.copy(loading=true,message=null,selectedName=null,selectedStat=null)}
@@ -166,6 +324,7 @@ class ShellViewModel(application: Application) : AndroidViewModel(application) {
             if(state.phase!=SessionPhase.CONNECTED && packageInstall.value.busy)stopPackageInstall()
             if(state.phase!=SessionPhase.CONNECTED && speedTest.value.running)stopSpeedTest()
             if(terminal.value.active && (state.phase!=SessionPhase.CONNECTED || state.access?.allows(MobilePermission.NSH)!=true))terminalController.revoke()
+            if(browser.value.upload.active && (state.phase!=SessionPhase.CONNECTED || state.access?.allows(MobilePermission.WRITE)==false))cancelUpload()
             if(state.phase==SessionPhase.DISCONNECTED || state.phase==SessionPhase.AWAITING_APPROVAL){files=null;resetBrowser()}
             if(state.phase==SessionPhase.CONNECTED) {
                 if(files==null)files=ChaosFiles(active)
@@ -180,5 +339,5 @@ class ShellViewModel(application: Application) : AndroidViewModel(application) {
     }
     fun checkProtocol() {checkMutable.value=CcnCodec.selfCheck()}
     fun disconnectProtocol() {stopPackageInstall();resetSpeedTest();terminalController.bind(null);bandController.bind(null);resetBrowser();bluetooth.cancelConnection();session?.close();files=null}
-    override fun onCleared() {stopPackageInstall();delivery?.source?.delete();stopSpeedTest();terminalController.bind(null);bandController.bind(null);bluetooth.close();session?.close();super.onCleared()}
+    override fun onCleared() {stopPackageInstall();delivery?.source?.delete();stopSpeedTest();terminalController.bind(null);bandController.bind(null);resetBrowser();bluetooth.close();session?.close();super.onCleared()}
 }
