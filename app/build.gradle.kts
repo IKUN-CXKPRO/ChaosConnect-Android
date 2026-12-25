@@ -10,7 +10,7 @@ android {
     compileSdk = 37
     defaultConfig {
         applicationId = "com.chaosconnect.app"
-        minSdk = 33
+        minSdk = 26
         targetSdk = 37
         versionCode = 10
         versionName = "0.6.0"

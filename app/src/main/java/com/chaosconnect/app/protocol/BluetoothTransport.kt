@@ -11,6 +11,7 @@ import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
 import android.content.pm.PackageManager
+import android.os.Build
 import java.io.EOFException
 import java.util.UUID
 import java.util.concurrent.atomic.AtomicBoolean
@@ -74,7 +75,15 @@ class ChaosBluetooth(private val context:Context,private val scope:CoroutineScop
     private var registered=false
     private var connecting:Job?=null
     private var pendingSocket:BluetoothSocket?=null
-    private fun permitted()=listOf(Manifest.permission.BLUETOOTH_CONNECT,Manifest.permission.BLUETOOTH_SCAN).all{context.checkSelfPermission(it)==PackageManager.PERMISSION_GRANTED}
+    companion object {
+        fun requiredPermissions(): Array<String> =
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                arrayOf(Manifest.permission.BLUETOOTH_SCAN, Manifest.permission.BLUETOOTH_CONNECT)
+            } else {
+                arrayOf(Manifest.permission.ACCESS_FINE_LOCATION)
+            }
+    }
+    private fun permitted()=requiredPermissions().all{context.checkSelfPermission(it)==PackageManager.PERMISSION_GRANTED}
     private fun peer(device:BluetoothDevice,advertisedName:String?=null):BluetoothPeer? {
         val name=BandDiscovery.name(device.name) ?: BandDiscovery.name(advertisedName) ?: return null
         return BluetoothPeer(device.address,name,device.bondState==BluetoothDevice.BOND_BONDED)
@@ -87,18 +96,31 @@ class ChaosBluetooth(private val context:Context,private val scope:CoroutineScop
     private val receiver=object:BroadcastReceiver(){override fun onReceive(context:Context,intent:Intent){
         if(!permitted())return
         when(intent.action){
-            BluetoothDevice.ACTION_FOUND,BluetoothDevice.ACTION_BOND_STATE_CHANGED,BluetoothDevice.ACTION_NAME_CHANGED->intent.getParcelableExtra(BluetoothDevice.EXTRA_DEVICE,BluetoothDevice::class.java)?.let{add(it,intent.getStringExtra(BluetoothDevice.EXTRA_NAME))}
+            BluetoothDevice.ACTION_FOUND,BluetoothDevice.ACTION_BOND_STATE_CHANGED,BluetoothDevice.ACTION_NAME_CHANGED->{
+                val device = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                    intent.getParcelableExtra(BluetoothDevice.EXTRA_DEVICE, BluetoothDevice::class.java)
+                } else {
+                    @Suppress("DEPRECATION")
+                    intent.getParcelableExtra(BluetoothDevice.EXTRA_DEVICE)
+                }
+                device?.let{add(it,intent.getStringExtra(BluetoothDevice.EXTRA_NAME))}
+            }
             BluetoothAdapter.ACTION_DISCOVERY_FINISHED->mutableState.update{if(it.scanning)it.copy(scanning=false,message=if(it.peers.isEmpty())"未找到手环（Xiaomi Smart Band / Chaos-Module），请确认手环已开启配对" else "搜索完成，选择手环连接")else it}
         }
     }}
-    fun permissionDenied(){mutableState.update{it.copy(message="请允许附近设备权限后再搜索")}}
+    fun permissionDenied(){mutableState.update{it.copy(message=if(Build.VERSION.SDK_INT>=Build.VERSION_CODES.S)"请允许附近设备权限后再搜索" else "请允许位置权限后再搜索蓝牙设备")}}
     fun scan(){
         if(!permitted()){permissionDenied();return}
         if(mutableState.value.connecting)return
         try {
             val bt=adapter ?: error("手机不支持蓝牙")
             check(bt.isEnabled){"请先在系统设置开启蓝牙"}
-            if(!registered){context.registerReceiver(receiver,IntentFilter().apply{addAction(BluetoothDevice.ACTION_FOUND);addAction(BluetoothDevice.ACTION_BOND_STATE_CHANGED);addAction(BluetoothDevice.ACTION_NAME_CHANGED);addAction(BluetoothAdapter.ACTION_DISCOVERY_FINISHED)},Context.RECEIVER_EXPORTED);registered=true}
+            if(!registered){
+                val filter=IntentFilter().apply{addAction(BluetoothDevice.ACTION_FOUND);addAction(BluetoothDevice.ACTION_BOND_STATE_CHANGED);addAction(BluetoothDevice.ACTION_NAME_CHANGED);addAction(BluetoothAdapter.ACTION_DISCOVERY_FINISHED)}
+                if(Build.VERSION.SDK_INT>=Build.VERSION_CODES.TIRAMISU){context.registerReceiver(receiver,filter,Context.RECEIVER_EXPORTED)}
+                else{context.registerReceiver(receiver,filter)}
+                registered=true
+            }
             if(bt.isDiscovering)bt.cancelDiscovery()
             mutableState.update{it.copy(peers=emptyList())}
             bt.bondedDevices.forEach{add(it)}

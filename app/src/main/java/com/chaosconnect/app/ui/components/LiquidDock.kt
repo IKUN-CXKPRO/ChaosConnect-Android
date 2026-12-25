@@ -1,5 +1,6 @@
 package com.chaosconnect.app.ui.components
 
+import android.os.Build
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Modifier
 import androidx.compose.foundation.layout.size
@@ -14,7 +15,7 @@ import top.yukonga.miuix.kmp.blur.Backdrop
 
 /** Chaos content adapter for InstallerX Revived's ported floating navigation. */
 @Composable
-fun LiquidDock(settings: AppSettings, selected: Int, backdrop: Backdrop, onSelect: (Int) -> Unit, modifier: Modifier = Modifier) {
+fun LiquidDock(settings: AppSettings, selected: Int, backdrop: Backdrop?, onSelect: (Int) -> Unit, modifier: Modifier = Modifier) {
     val c = LocalShellColors.current
     val haptic = LocalHapticFeedback.current
     FloatingBottomBar(
@@ -28,7 +29,7 @@ fun LiquidDock(settings: AppSettings, selected: Int, backdrop: Backdrop, onSelec
         modifier = modifier.testTag("dock"),
         instantSwitch = settings.instantDock,
         mode = when {
-            !settings.blur -> FloatingBottomBarMode.None
+            backdrop == null || !settings.blur || Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU -> FloatingBottomBarMode.None
             settings.useMiuix -> FloatingBottomBarMode.LiquidGlass
             else -> FloatingBottomBarMode.Blur
         },

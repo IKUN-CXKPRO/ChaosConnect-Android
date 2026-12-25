@@ -5,7 +5,7 @@ plugins {
 android {
     namespace = "com.chaos.bandpack"
     compileSdk = 37
-    defaultConfig { minSdk = 33; buildConfigField("String", "VERSION_NAME", "\"1.4.0\"") }
+    defaultConfig { minSdk = 26; buildConfigField("String", "VERSION_NAME", "\"1.4.0\"") }
     buildFeatures { compose = true; buildConfig = true }
     compileOptions { sourceCompatibility = JavaVersion.VERSION_21; targetCompatibility = JavaVersion.VERSION_21 }
 }

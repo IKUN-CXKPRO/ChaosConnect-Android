@@ -6,6 +6,7 @@
 package com.chaosconnect.app.ui.theme
 
 import android.app.Activity
+import android.os.Build
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -40,11 +41,13 @@ fun AppTheme(settings: AppSettings, content: @Composable () -> Unit) {
     val dark = when (settings.darkMode) { DarkMode.SYSTEM -> systemDark; DarkMode.DARK -> true; DarkMode.LIGHT -> false }
     val context = LocalContext.current
     val seed = Color(settings.seedColor)
-    val key = if(settings.dynamicColor) colorResource(android.R.color.system_accent1_500) else seed
+    val key = if(settings.dynamicColor && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) colorResource(android.R.color.system_accent1_500) else seed
     val view = LocalView.current
     SideEffect {
         (context as? Activity)?.window?.let { window ->
-            window.isNavigationBarContrastEnforced = false
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                window.isNavigationBarContrastEnforced = false
+            }
             WindowCompat.getInsetsController(window, view).apply {
                 isAppearanceLightStatusBars = !dark
                 isAppearanceLightNavigationBars = !dark
